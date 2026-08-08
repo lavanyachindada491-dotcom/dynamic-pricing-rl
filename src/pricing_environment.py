@@ -1,119 +1,93 @@
-import gymnasium as gym
-from gymnasium import spaces
 import numpy as np
 import pandas as pd
 
+class PricingEnvironment:
 
-class DynamicPricingEnv(gym.Env):
-    """
-    Dynamic pricing environment using historical pricing data.
-    """
+    def __init__(self, demand_model):
+        self.demand_model = demand_model
 
-    def __init__(self, data_path="data/pricing_data.csv"):
-        super().__init__()
+        self.cost_price = 1500
+        self.price = 2000
+        self.competitor_price = 1900
+        self.inventory = 500
+        self.season_encoded = 0
 
-        # Load historical data
-        self.data = pd.read_csv(data_path)
+        self.min_price = 1600
+        self.max_price = 2400
+        self.price_change = 50
 
-        # Available prices
-        self.prices = np.array(
-            [80, 100, 120, 140, 160],
-            dtype=np.float32
+    def reset(self):
+        self.price = 2000
+        self.competitor_price = np.random.uniform(1800, 2100)
+        self.inventory = np.random.randint(300, 700)
+        self.season_encoded = np.random.choice([0, 1])
+
+        return self._get_state()
+
+    def _get_state(self):
+        return (
+            self.price,
+            round(self.competitor_price, 2),
+            self.inventory,
+            self.season_encoded
         )
-
-        # Agent chooses one of the available prices
-        self.action_space = spaces.Discrete(len(self.prices))
-
-        # Observation:
-        # [current demand, current inventory]
-        self.observation_space = spaces.Box(
-            low=np.array([0, 0], dtype=np.float32),
-            high=np.array([1000, 2000], dtype=np.float32),
-            dtype=np.float32
-        )
-
-        self.current_step = 0
-        self.inventory = 1000.0
-
-    def reset(self, seed=None, options=None):
-        super().reset(seed=seed)
-
-        self.current_step = 0
-        self.inventory = 1000.0
-
-        demand = float(self.data.iloc[self.current_step]["demand"])
-
-        observation = np.array(
-            [demand, self.inventory],
-            dtype=np.float32
-        )
-
-        return observation, {}
 
     def step(self, action):
 
-        # Select price
-        price = self.prices[action]
+        # Action 0: decrease price
+        if action == 0:
+            self.price -= self.price_change
 
-        # Historical demand
-        historical_demand = float(
-            self.data.iloc[self.current_step]["demand"]
+        # Action 1: keep price
+        elif action == 1:
+            self.price = self.price
+
+        # Action 2: increase price
+        elif action == 2:
+            self.price += self.price_change
+
+        # Keep price within allowed range
+        self.price = np.clip(
+            self.price,
+            self.min_price,
+            self.max_price
         )
 
-        historical_price = float(
-            self.data.iloc[self.current_step]["price"]
+        # Prepare data for demand prediction
+        input_data = pd.DataFrame({
+    "price": [self.price],
+    "competitor_price": [self.competitor_price],
+    "inventory": [self.inventory],
+    "season_encoded": [self.season_encoded]
+})
+        predicted_demand = self.demand_model.predict(
+            input_data
+        )[0]
+
+        predicted_demand = max(
+            0,
+            predicted_demand
         )
 
-        # Estimate demand based on price change
-        price_ratio = historical_price / price
+        # Sales cannot exceed available inventory
+        sales = min(
+            int(predicted_demand),
+            self.inventory
+        )
 
-        estimated_demand = historical_demand * price_ratio
-
-        # Don't sell more than available inventory
-        sales = min(estimated_demand, self.inventory)
-
-        # Revenue
-        revenue = price * sales
-
-        # Reward
-        reward = revenue
+        # Calculate profit
+        profit = (
+            self.price - self.cost_price
+        ) * sales
 
         # Update inventory
         self.inventory -= sales
 
-        # Move to next day
-        self.current_step += 1
+        # Episode ends when inventory is very low
+        done = self.inventory <= 10
 
-        # Episode ends when data is finished
-        terminated = (
-            self.current_step >= len(self.data)
-            or self.inventory <= 0
-        )
+        reward = profit
 
-        truncated = False
+        next_state = self._get_state()
 
-        if not terminated:
-            next_demand = float(
-                self.data.iloc[self.current_step]["demand"]
-            )
-        else:
-            next_demand = 0
-
-        observation = np.array(
-            [next_demand, self.inventory],
-            dtype=np.float32
-        )
-
-        info = {
-            "price": price,
-            "sales": sales,
-            "revenue": revenue
-        }
-
-        return (
-            observation,
-            reward,
-            terminated,
-            truncated,
-            info
-        )
+        return next_state, reward, done

@@ -1,8 +1,3 @@
-import streamlit as st
-import pandas as pd
-import matplotlib.pyplot as plt
-
-from stable_baselines3 import PPO
 import sys
 import os
 
@@ -11,263 +6,221 @@ sys.path.append(
         os.path.join(os.path.dirname(__file__), "..")
     )
 )
+import streamlit as st
+import pandas as pd
+import joblib
 
-from src.pricing_environment import DynamicPricingEnv
+from src.pricing_environment import PricingEnvironment
+from src.train_agent import discretize_state
 
+
+# -----------------------------
+# Load trained models
+# -----------------------------
+
+demand_model = joblib.load(
+    "models/demand_model.pkl"
+)
+
+q_table = joblib.load(
+    "models/q_table.pkl"
+)
+
+
+# -----------------------------
+# Page configuration
+# -----------------------------
 
 st.set_page_config(
-    page_title="Dynamic Pricing RL",
+    page_title="Dynamic Pricing AI",
     page_icon="💰",
-    layout="wide"
+    layout="centered"
 )
 
-st.title("💰 Dynamic Pricing using Reinforcement Learning")
+
+# -----------------------------
+# Title
+# -----------------------------
+
+st.title("💰 Dynamic Pricing AI")
 
 st.write(
-    "This dashboard shows how a PPO reinforcement learning "
-    "agent makes dynamic pricing decisions."
+    "AI-powered e-commerce pricing using "
+    "demand prediction and reinforcement learning."
 )
 
 
-# Load historical data
-data = pd.read_csv("data/pricing_data.csv")
+# -----------------------------
+# User inputs
+# -----------------------------
 
+st.subheader("Product Information")
 
-# Load trained model
-model = PPO.load("models/dynamic_pricing_ppo")
-
-
-# -----------------------------------
-# Historical Data
-# -----------------------------------
-
-st.header("📊 Historical Pricing Data")
-
-st.dataframe(data, use_container_width=True)
-
-
-# -----------------------------------
-# Price and Demand Chart
-# -----------------------------------
-
-st.header("📈 Price vs Demand")
-
-fig, ax = plt.subplots()
-
-ax.plot(
-    data["price"],
-    data["demand"],
-    marker="o"
+current_price = st.number_input(
+    "Current Price (₹)",
+    min_value=1600,
+    max_value=2400,
+    value=2000,
+    step=50
 )
 
-ax.set_xlabel("Price")
-ax.set_ylabel("Demand")
-ax.set_title("Price vs Demand")
+competitor_price = st.number_input(
+    "Competitor Price (₹)",
+    min_value=1500,
+    max_value=2500,
+    value=1900,
+    step=50
+)
 
-st.pyplot(fig)
+inventory = st.number_input(
+    "Inventory",
+    min_value=10,
+    max_value=1000,
+    value=500,
+    step=10
+)
+
+season = st.selectbox(
+    "Season",
+    ["Normal", "Festival"]
+)
 
 
-# -----------------------------------
-# RL Agent Evaluation
-# -----------------------------------
+# -----------------------------
+# Recommendation button
+# -----------------------------
 
-st.header("🤖 RL Agent Pricing Decisions")
+if st.button("Recommend Price"):
 
-env = DynamicPricingEnv()
-
-observation, info = env.reset()
-
-results = []
-
-for step in range(len(data)):
-
-    action, _ = model.predict(
-        observation,
-        deterministic=True
+    season_encoded = (
+        1 if season == "Festival" else 0
     )
 
-    observation, reward, terminated, truncated, info = env.step(action)
+    # Create environment
+    env = PricingEnvironment(
+        demand_model
+    )
 
-    results.append({
-        "Step": step + 1,
-        "Price": info["price"],
-        "Sales": info["sales"],
-        "Revenue": info["revenue"]
+    # Set current situation
+    env.price = current_price
+    env.competitor_price = competitor_price
+    env.inventory = inventory
+    env.season_encoded = season_encoded
+
+    # Get current state
+    state = env._get_state()
+
+    # Convert state
+    state = discretize_state(state)
+
+    # Get Q-values
+    q_values = q_table.get(
+        state,
+        [0, 0, 0]
+    )
+
+    # Select best action
+    best_action = max(
+        range(3),
+        key=lambda action: q_values[action]
+    )
+
+    # Calculate recommended price
+    if best_action == 0:
+        recommended_price = current_price - 50
+        action_name = "Decrease Price"
+
+    elif best_action == 1:
+        recommended_price = current_price
+        action_name = "Keep Price"
+
+    else:
+        recommended_price = current_price + 50
+        action_name = "Increase Price"
+
+    # Keep price within allowed range
+    recommended_price = max(
+        1600,
+        min(2400, recommended_price)
+    )
+
+    # Predict demand
+    prediction_input = pd.DataFrame({
+        "price": [recommended_price],
+        "competitor_price": [competitor_price],
+        "inventory": [inventory],
+        "season_encoded": [season_encoded]
     })
 
-    if terminated or truncated:
-        break
+    predicted_demand = demand_model.predict(
+        prediction_input
+    )[0]
+
+    predicted_demand = max(
+        0,
+        predicted_demand
+    )
+
+    # Sales cannot exceed inventory
+    expected_sales = min(
+        int(predicted_demand),
+        inventory
+    )
+
+    # Cost price
+    cost_price = 1500
+
+    # Financial calculations
+    expected_revenue = (
+        recommended_price
+        * expected_sales
+    )
+
+    expected_profit = (
+        recommended_price
+        - cost_price
+    ) * expected_sales
 
 
-results_df = pd.DataFrame(results)
+    # -----------------------------
+    # Display results
+    # -----------------------------
 
+    st.success(
+        f"Recommended Action: {action_name}"
+    )
 
-st.dataframe(
-    results_df,
-    use_container_width=True
-)
+    st.subheader("AI Recommendation")
 
+    col1, col2 = st.columns(2)
 
-# -----------------------------------
-# Revenue
-# -----------------------------------
+    with col1:
+        st.metric(
+            "Recommended Price",
+            f"₹{recommended_price:,.0f}"
+        )
 
-total_revenue = results_df["Revenue"].sum()
+    with col2:
+        st.metric(
+            "Predicted Demand",
+            f"{predicted_demand:.0f} units"
+        )
 
-st.metric(
-    "RL Agent Total Revenue",
-    f"₹{total_revenue:,.2f}"
-)
-# -----------------------------------
-# Performance Metrics
-# -----------------------------------
+    col3, col4 = st.columns(2)
 
-total_sales = results_df["Sales"].sum()
-average_price = results_df["Price"].mean()
-pricing_decisions = len(results_df)
+    with col3:
+        st.metric(
+            "Expected Sales",
+            f"{expected_sales} units"
+        )
 
-col1, col2, col3 = st.columns(3)
+    with col4:
+        st.metric(
+            "Expected Revenue",
+            f"₹{expected_revenue:,.0f}"
+        )
 
-with col1:
     st.metric(
-        "Total Sales",
-        f"{total_sales:.2f}"
+        "Expected Profit",
+        f"₹{expected_profit:,.0f}"
     )
-
-with col2:
-    st.metric(
-        "Average Price",
-        f"₹{average_price:.2f}"
-    )
-
-with col3:
-    st.metric(
-        "Pricing Decisions",
-        pricing_decisions
-    )
-    # -----------------------------------
-# RL vs Fixed Price
-# -----------------------------------
-
-fixed_price = 100
-
-baseline_revenue = 0
-
-for _, row in data.iterrows():
-
-    historical_price = row["price"]
-    historical_demand = row["demand"]
-
-    estimated_demand = (
-        historical_demand
-        * historical_price
-        / fixed_price
-    )
-
-    baseline_revenue += fixed_price * estimated_demand
-
-
-revenue_difference = total_revenue - baseline_revenue
-
-if baseline_revenue != 0:
-    improvement_percentage = (
-        revenue_difference / baseline_revenue
-    ) * 100
-else:
-    improvement_percentage = 0
-
-
-st.header("📊 RL vs Fixed-Price Strategy")
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    st.metric(
-        "Fixed Price Revenue",
-        f"₹{baseline_revenue:,.2f}"
-    )
-
-with col2:
-    st.metric(
-        "RL Revenue",
-        f"₹{total_revenue:,.2f}"
-    )
-
-with col3:
-    st.metric(
-        "Revenue Improvement",
-        f"{improvement_percentage:.2f}%"
-    )
-
-
-# -----------------------------------
-# Revenue Chart
-# -----------------------------------
-
-st.header("💵 Revenue by Step")
-
-fig2, ax2 = plt.subplots()
-
-ax2.plot(
-    results_df["Step"],
-    results_df["Revenue"],
-    marker="o"
-)
-
-ax2.set_xlabel("Step")
-ax2.set_ylabel("Revenue")
-ax2.set_title("RL Agent Revenue")
-
-st.pyplot(fig2)
-# -----------------------------------
-# Strategy Comparison
-# -----------------------------------
-
-st.header("⚖️ Strategy Comparison")
-
-baseline_revenue = 0
-
-for _, row in data.iterrows():
-
-    historical_price = row["price"]
-    historical_demand = row["demand"]
-
-    fixed_price = 100
-
-    estimated_demand = (
-        historical_demand
-        * historical_price
-        / fixed_price
-    )
-
-    baseline_revenue += fixed_price * estimated_demand
-
-
-comparison = pd.DataFrame({
-    "Strategy": [
-        "Fixed Price (₹100)",
-        "RL / PPO"
-    ],
-    "Revenue": [
-        baseline_revenue,
-        total_revenue
-    ]
-})
-
-st.dataframe(
-    comparison,
-    use_container_width=True
-)
-
-
-fig3, ax3 = plt.subplots()
-
-ax3.bar(
-    comparison["Strategy"],
-    comparison["Revenue"]
-)
-
-ax3.set_ylabel("Revenue (₹)")
-ax3.set_title("Fixed Price vs RL Pricing")
-
-st.pyplot(fig3)
